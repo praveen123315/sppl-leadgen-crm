@@ -306,6 +306,7 @@
       <select id="f-stage"><option value="">All stages</option>${stageOpts.map(s => `<option value="${s.id}" ${String(f.stage) === String(s.id) ? 'selected' : ''}>${esc(s.name)}${f.track === 'all' ? ' (' + (s.track === 'domestic_oem' ? 'Dom' : 'Intl') + ')' : ''}</option>`).join('')}</select>
       <select id="f-source"><option value="">AI + manual</option><option value="ai_found" ${f.source === 'ai_found' ? 'selected' : ''}>Found by AI</option><option value="manual" ${f.source === 'manual' ? 'selected' : ''}>Added manually</option></select>
       <select id="f-owner"><option value="">All owners</option><option value="none" ${f.owner === 'none' ? 'selected' : ''}>Unassigned</option>${S.profiles.map(p => `<option value="${p.id}" ${f.owner === p.id ? 'selected' : ''}>${esc(p.full_name)}</option>`).join('')}</select>
+      ${isAdmin() ? '<button class="btn" id="bulk-enrich" title="AI researches every lead that has no score yet">✨ Research all unscored</button>' : ''}
     </div>`;
 
     const q = f.q.toLowerCase();
@@ -340,6 +341,43 @@
     $('#f-source').addEventListener('change', e => { f.source = e.target.value; viewLeads(); });
     $('#f-owner').addEventListener('change', e => { f.owner = e.target.value; viewLeads(); });
     $$('tr[data-lead]').forEach(tr => tr.addEventListener('click', () => openLead(Number(tr.dataset.lead))));
+    const be = $('#bulk-enrich');
+    if (be) be.addEventListener('click', bulkEnrich);
+  }
+
+  // ---------- AI research (Edge Function "enrich-lead") ----------
+  async function enrichLead(id) {
+    const { data, error } = await sb.functions.invoke('enrich-lead', { body: { lead_id: id } });
+    if (error) {
+      let m = error.message;
+      try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (_) { /* keep default */ }
+      throw new Error(m);
+    }
+    if (data && data.error) throw new Error(data.error);
+    return data;
+  }
+  async function refreshLeads() {
+    const r = await sb.from('leads').select('*').order('updated_at', { ascending: false });
+    if (!r.error) S.leads = r.data;
+  }
+  function bulkEnrich() {
+    const todo = S.leads.filter(l => !l.lead_score && !l.do_not_contact);
+    if (!todo.length) return toast('Every lead already has a score');
+    openModal(`<h3>Research ${todo.length} leads with AI?</h3>
+      <p>The AI will read public web pages for each lead, one after another (about a minute each). It adds a score, a summary and unverified contacts. <b>It does not send any email.</b></p>
+      <p class="tiny muted" id="bulk-msg">Keep this window open until it finishes.</p>
+      <div class="modal-actions"><button class="btn" data-close id="bulk-cancel">Cancel</button><button class="btn primary" id="bulk-go">Start</button></div>`,
+      (m) => $('#bulk-go', m).addEventListener('click', async () => {
+        $('#bulk-go', m).disabled = true; let stop = false, done = 0, failed = 0, lastErr = '';
+        $('#bulk-cancel', m).addEventListener('click', () => { stop = true; });
+        for (const l of todo) {
+          if (stop) break;
+          $('#bulk-msg', m).textContent = `Researching ${l.company_name}… (${done + failed + 1} of ${todo.length})`;
+          try { await enrichLead(l.id); done++; } catch (e) { failed++; lastErr = e.message; if (/GEMINI|API key|429|quota/i.test(lastErr)) break; }
+        }
+        await refreshLeads(); closeModal(); render();
+        toast(`AI research finished: ${done} done${failed ? ', ' + failed + ' failed (' + lastErr.slice(0, 80) + ')' : ''}`, failed > 0 && done === 0);
+      }));
   }
 
   // ---------- Add lead (with duplicate check) ----------
@@ -448,6 +486,8 @@
     </div>
     <div class="drawer-body">
       <div class="card"><h3>Lead details</h3>
+        <div class="enrich-row"><button class="btn small" id="ld-enrich">✨ Research with AI</button>
+          <span class="tiny muted" id="ld-enrich-msg">AI reads public web pages only. It adds a score, a summary and unverified contacts. It never sends any email.</span></div>
         <div class="form-grid">
           <label>Stage<select id="ld-stage">${stagesFor(l.track).map(s => `<option value="${s.id}" ${s.id === l.stage_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
           <label>Track<select id="ld-track"><option value="domestic_oem" ${!intl ? 'selected' : ''}>Domestic OEM</option><option value="international_jv" ${intl ? 'selected' : ''}>International JV</option></select></label>
@@ -477,7 +517,7 @@
 
       <div class="card"><h3>Contacts</h3>
         ${contacts.length ? `<table><thead><tr><th>Name</th><th>Designation</th><th>Email</th><th>Phone</th></tr></thead><tbody>
-          ${contacts.map(c => `<tr><td>${esc(c.name)}${c.is_primary ? ' <span class="badge b-grey">Primary</span>' : ''}${c.verified ? ' <span class="badge b-green">Verified</span>' : ''}</td><td>${esc(c.designation || '')}</td><td>${esc(c.email || '')}</td><td>${esc(c.phone || '')}</td></tr>`).join('')}
+          ${contacts.map(c => `<tr><td>${esc(c.name)}${c.is_primary ? ' <span class="badge b-grey">Primary</span>' : ''}${c.verified ? ' <span class="badge b-green">Verified</span>' : ' <span class="badge b-amber">Not verified yet</span> <a data-verify="' + c.id + '" class="tiny">mark verified</a>'}</td><td>${esc(c.designation || '')}</td><td>${esc(c.email || '')}</td><td>${esc(c.phone || '')}</td></tr>`).join('')}
         </tbody></table>` : '<div class="empty">No contacts yet</div>'}
         <div class="modal-actions"><button class="btn small" id="ld-add-contact">+ Add contact</button></div>
       </div>
@@ -532,6 +572,21 @@
       toast('Saved'); render(); openLead(l.id);
     });
     $('#ld-add-contact').addEventListener('click', () => addContact(l));
+    $$('[data-verify]', $('#drawer')).forEach(a => a.addEventListener('click', async () => {
+      const { error } = await sb.from('contacts').update({ verified: true }).eq('id', Number(a.dataset.verify));
+      if (error) return fail(error, 'Could not update contact');
+      toast('Contact marked verified'); openLead(l.id);
+    }));
+    $('#ld-enrich').addEventListener('click', async () => {
+      const btn = $('#ld-enrich'), msg = $('#ld-enrich-msg');
+      btn.disabled = true; msg.textContent = 'AI is researching this company on the web… this takes up to a minute.';
+      try {
+        await enrichLead(l.id);
+        toast('AI research added to the timeline'); await refreshLeads(); render(); openLead(l.id);
+      } catch (e) {
+        btn.disabled = false; msg.textContent = 'AI research failed: ' + e.message;
+      }
+    });
     $('#ld-add-task').addEventListener('click', () => addTask(l));
     const vrs = $('#vr-save');
     if (vrs) vrs.addEventListener('click', async () => {

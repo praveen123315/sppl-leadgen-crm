@@ -167,3 +167,5 @@ tr.click:hover td { background: #f8fbff; }
   .sidebar { width: 100%; height: auto; position: static; }
   #nav { flex-direction: row; flex-wrap: wrap; }
 }
+
+.enrich-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
