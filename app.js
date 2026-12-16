@@ -14,7 +14,9 @@
     profiles: [], stages: [], leads: [], tasks: [], vendors: [], documents: [], settings: null,
     view: 'dashboard',
     filters: { track: 'all', q: '', industry: '', stage: '', source: '', owner: '' },
-    openLeadId: null
+    openLeadId: null,
+    tenders: null,
+    tfilter: { q: '', open: true, gem: false, unassigned: false }
   };
 
   const TRACK = { domestic_oem: 'Domestic OEM', international_jv: 'International JV' };
@@ -186,7 +188,7 @@
   });
 
   // ---------- Navigation ----------
-  const TITLES = { dashboard: 'Dashboard', leads: 'Leads', tasks: 'Scheduled for you', vendors: 'Vendor registration', documents: 'Document library', users: 'Users' };
+  const TITLES = { dashboard: 'Dashboard', leads: 'Leads', tenders: 'Tenders (Tender Tiger)', tasks: 'Scheduled for you', vendors: 'Vendor registration', documents: 'Document library', users: 'Users' };
   $('#nav').addEventListener('click', (e) => {
     const a = e.target.closest('a[data-view]');
     if (!a) return;
@@ -205,7 +207,7 @@
     const myOpen = S.tasks.filter(t => t.assigned_to === S.me.id).length;
     const tb = $('#task-badge');
     tb.textContent = myOpen; tb.classList.toggle('hidden', !myOpen);
-    const fn = { dashboard: viewDashboard, leads: viewLeads, tasks: viewTasks, vendors: viewVendors, documents: viewDocuments, users: viewUsers }[S.view];
+    const fn = { dashboard: viewDashboard, leads: viewLeads, tenders: () => viewTenders(true), tasks: viewTasks, vendors: viewVendors, documents: viewDocuments, users: viewUsers }[S.view];
     fn();
   }
 
@@ -678,6 +680,78 @@
       if (error) return fail(error, 'Could not update task');
       S.tasks = S.tasks.filter(t => t.id !== id); toast('Task done'); render();
     }));
+  }
+
+  // ---------- Tenders (daily Tender Tiger log -> import-tender function -> leads) ----------
+  async function loadTenders() {
+    const { data, error } = await sb.from('activities')
+      .select('id, lead_id, occurred_at, subject, content, metadata')
+      .eq('type', 'alert').eq('metadata->>source', 'tender_tiger_log')
+      .order('occurred_at', { ascending: false }).limit(1000);
+    if (error) { fail(error, 'Could not load tenders'); return []; }
+    return (data || []).map(a => {
+      const m = a.metadata || {};
+      const lines = String(a.content || '').split('\n');
+      return {
+        id: a.id, lead_id: a.lead_id, found: a.occurred_at, tid: m.tid || '', due: m.due || null,
+        gem: m.gem || '', kw: m.keywords || '', partner: !!m.partner_product, sector: m.sector || '',
+        req: (lines[0] || '').replace(/^Tender\s+\S+:\s*/, ''),
+        loc: ((lines[1] || '').match(/\(([^)]*)\)\s*$/) || [])[1] || ''
+      };
+    });
+  }
+
+  async function viewTenders(reload) {
+    const f = S.tfilter;
+    if (reload || !S.tenders) {
+      $('#view').innerHTML = '<div class="card empty">Loading tenders…</div>';
+      S.tenders = await loadTenders();
+      if (S.view !== 'tenders') return;
+    }
+    const all = S.tenders.map(t => ({ t, l: leadById(t.lead_id), d: daysUntil(t.due) }));
+    const isOpen = x => x.d === null || x.d >= 0;
+    const q = f.q.toLowerCase();
+    const rows = all.filter(x =>
+      (!f.open || isOpen(x)) && (!f.gem || /^yes/i.test(x.t.gem)) && (!f.unassigned || (x.l && !x.l.assigned_to)) &&
+      (!q || [x.t.tid, x.t.req, x.t.kw, x.t.loc, x.t.sector, x.l ? x.l.company_name : ''].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => (isOpen(b) - isOpen(a)) || ((isOpen(a) ? 1 : -1) * ((a.d === null ? 9999 : a.d) - (b.d === null ? 9999 : b.d))));
+    const open = all.filter(isOpen), soon = open.filter(x => x.d !== null && x.d <= 3);
+    const noOwner = open.filter(x => x.l && !x.l.assigned_to);
+    const dueBadge = x => {
+      if (x.t.due === null) return '<span class="badge b-grey">No date</span>';
+      const txt = x.d < 0 ? 'Closed' : x.d === 0 ? 'Today' : x.d === 1 ? 'Tomorrow' : x.d + ' days';
+      const cls = x.d < 0 ? 'b-grey' : x.d <= 2 ? 'b-red' : x.d <= 7 ? 'b-amber' : 'b-green';
+      return `<b>${fmtDate(x.t.due)}</b><div><span class="badge ${cls}">${txt}</span></div>`;
+    };
+    $('#view').innerHTML = `
+      <div class="toolbar">
+        <input class="grow" id="tn-q" placeholder="Search tender no., organisation, item, keyword…" value="${esc(f.q)}">
+        <label class="tiny"><input type="checkbox" id="tn-open" ${f.open ? 'checked' : ''}> Open only</label>
+        <label class="tiny"><input type="checkbox" id="tn-gem" ${f.gem ? 'checked' : ''}> GeM only</label>
+        <label class="tiny"><input type="checkbox" id="tn-own" ${f.unassigned ? 'checked' : ''}> No owner yet</label>
+        <button class="btn small" id="tn-refresh">Refresh</button>
+      </div>
+      <p class="tiny muted"><b>${open.length}</b> open tenders · <b>${soon.length}</b> closing within 3 days · <b>${noOwner.length}</b> without an owner.
+      These come from the daily Tender Tiger log (about 11 AM). The match is by keyword only, so please read the tender before acting.</p>
+      <div class="table-wrap"><table><thead><tr><th>Last date</th><th>Tender</th><th>Organisation</th><th>What they want</th><th>Keywords</th><th>GeM</th><th>Owner</th></tr></thead><tbody>
+      ${rows.length ? rows.map(x => `<tr class="click" data-lead="${x.t.lead_id}">
+        <td>${dueBadge(x)}</td>
+        <td class="tiny">${esc(x.t.tid)}<div class="muted">${esc(x.t.sector)}</div></td>
+        <td><b>${esc(x.l ? x.l.company_name : '(lead removed)')}</b><div class="tiny muted">${esc(x.t.loc)}</div></td>
+        <td class="tiny">${esc(x.t.req)}${x.t.partner ? '<div><span class="badge b-intl" title="CARC / IR-reflective are NVSC products. SPPL does not supply these itself.">Partner product</span></div>' : ''}</td>
+        <td class="tiny">${esc(x.t.kw)}</td>
+        <td>${/^yes/i.test(x.t.gem) ? '<span class="badge b-green">GeM</span>' : '<span class="muted">—</span>'}</td>
+        <td>${x.l && x.l.assigned_to ? esc(profileName(x.l.assigned_to)) : '<span class="muted">—</span>'}</td></tr>`).join('')
+        : '<tr><td colspan="7" class="empty">No tenders match. Tenders appear here after the daily import.</td></tr>'}
+      </tbody></table></div><p class="tiny muted">${rows.length} of ${all.length} tenders shown</p>`;
+    const again = () => viewTenders(false);
+    const qi = $('#tn-q');
+    qi.addEventListener('input', () => { f.q = qi.value; clearTimeout(viewTenders._t); viewTenders._t = setTimeout(() => { again(); const n = $('#tn-q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); });
+    $('#tn-open').addEventListener('change', e => { f.open = e.target.checked; again(); });
+    $('#tn-gem').addEventListener('change', e => { f.gem = e.target.checked; again(); });
+    $('#tn-own').addEventListener('change', e => { f.unassigned = e.target.checked; again(); });
+    $('#tn-refresh').addEventListener('click', () => viewTenders(true));
+    $$('tr[data-lead]').forEach(tr => tr.addEventListener('click', () => { if (leadById(Number(tr.dataset.lead))) openLead(Number(tr.dataset.lead)); }));
   }
 
   // ---------- Vendor registration ----------
