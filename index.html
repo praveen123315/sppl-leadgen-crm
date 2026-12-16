@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SPPL Lead Hub | Surface Paints Private Limited</title>
+  <link rel="icon" href="logo.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- ================= LOGIN ================= -->
+  <div id="login-screen" class="login-wrap hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <img src="logo.png" alt="Surface Paints" class="login-logo">
+      <h1>SPPL Lead Hub</h1>
+      <p class="muted">Defence, Aerospace &amp; Railway business development</p>
+      <label>Email<input type="email" id="login-email" required autocomplete="username"></label>
+      <label>Password<input type="password" id="login-password" required autocomplete="current-password"></label>
+      <button type="submit" class="btn primary block" id="login-btn">Sign in</button>
+      <p id="login-error" class="error"></p>
+      <p class="tiny muted">Surface Paints Private Limited · Authorised users only</p>
+    </form>
+  </div>
+
+  <!-- ================= APP ================= -->
+  <div id="app" class="hidden">
+    <aside class="sidebar">
+      <div class="brand"><img src="logo.png" alt=""><span>Lead Hub</span></div>
+      <nav id="nav">
+        <a data-view="dashboard" class="active">Dashboard</a>
+        <a data-view="leads">Leads</a>
+        <a data-view="tasks">Scheduled for you <span id="task-badge" class="pill hidden"></span></a>
+        <a data-view="vendors">Vendor registration</a>
+        <a data-view="documents">Documents</a>
+        <a data-view="users" class="admin-only">Users</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="me-name" class="me"></div>
+        <div id="me-role" class="tiny muted"></div>
+        <button class="btn ghost small" id="btn-password">Change password</button>
+        <button class="btn ghost small" id="btn-logout">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h2 id="view-title">Dashboard</h2>
+        <div class="topbar-right">
+          <div id="pause-box" class="pause-box"></div>
+          <button class="btn primary" id="btn-add-lead">+ Add lead</button>
+        </div>
+      </header>
+      <div id="banner-area"></div>
+      <section id="view" class="view"></section>
+    </main>
+  </div>
+
+  <!-- Drawer for lead details -->
+  <div id="drawer-bg" class="drawer-bg hidden"></div>
+  <aside id="drawer" class="drawer hidden"></aside>
+
+  <!-- Modal -->
+  <div id="modal-bg" class="modal-bg hidden">
+    <div class="modal" id="modal"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
